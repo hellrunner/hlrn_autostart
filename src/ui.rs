@@ -381,7 +381,18 @@ impl App {
     }
 
     fn advice(&self, i: &Item) -> Option<(State, String)> {
+        if self.own_delay(i) && !i.missing {
+            return None;
+        }
         advise_measured(i, self.slow.iter().find(|s| s.source.as_ref() == Some(&i.source)))
+    }
+
+    /// The user picked this delay, so there is nothing to argue about. Programs only get a delay through
+    /// this app; a task may have come with one, so for tasks the history has to confirm it.
+    fn own_delay(&self, i: &Item) -> bool {
+        let State::Delay(_) = i.state else { return false };
+        !matches!(i.source, Source::Task { .. })
+            || self.history.as_ref().is_ok_and(|h| h.records.iter().rfind(|r| r.source == i.source && !r.undone).is_some_and(|r| r.after == i.state))
     }
 
     fn is_new(&self, i: &Item) -> bool {
@@ -1099,6 +1110,31 @@ mod tests {
         let ctx = egui::Context::default();
         setup_style(&ctx);
         ctx
+    }
+
+    #[test]
+    fn no_advice_against_own_delay() {
+        let ctx = test_ctx();
+        let mut a = app(vec![], &ctx);
+        let mut steam = item("Steam", None, State::Delay(25));
+        assert!(a.advice(&steam).is_none());
+        steam.state = State::On;
+        assert!(a.advice(&steam).is_some());
+        steam.state = State::Delay(25);
+        steam.missing = true;
+        assert_eq!(a.advice(&steam).unwrap().0, State::Off);
+
+        // A task's own delay still gets advice, a delay from the history doesn't.
+        let mut task = item("GoogleUpdaterTask", None, State::Delay(60));
+        task.source = Source::Task { path: "x".into() };
+        assert!(a.advice(&task).is_some());
+        let rec = |after, undone| crate::change::Record { time: 1, source: Source::Task { path: "x".into() }, name: "x".into(), before: State::On, after, undone };
+        a.history = Ok(History::in_memory(vec![rec(State::Delay(60), false)]));
+        assert!(a.advice(&task).is_none());
+        a.history = Ok(History::in_memory(vec![rec(State::Delay(60), true)]));
+        assert!(a.advice(&task).is_some());
+        a.history = Ok(History::in_memory(vec![rec(State::Delay(60), false), rec(State::On, false)]));
+        assert!(a.advice(&task).is_some());
     }
 
     #[test]
