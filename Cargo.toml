@@ -1,6 +1,6 @@
 [package]
 name = "hlrn_autostart"
-version = "1.1.1"
+version = "1.2.0"
 description = "Startup manager for Windows"
 license = "MIT"
 repository = "https://github.com/hellrunner/hlrn_autostart"

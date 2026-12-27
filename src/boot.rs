@@ -31,6 +31,8 @@ pub struct Boots {
     /// Firmware time of the last boot, before Windows.
     pub bios_ms: Option<u32>,
     pub problem: Option<String>,
+    /// Programs Windows called slow.
+    pub hits: Vec<crate::slow::Hit>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -66,23 +68,27 @@ pub fn read() -> Boots {
         .and_then(|k| k.get_value::<u32, _>("FwPOSTTime"))
         .ok()
         .filter(|&t| t > 0);
-    let (list, problem) = match log() {
+    let (list, problem) = match log("EventID=100", 30) {
         Ok(xml) => (parse(&xml), None),
         Err(e) => (vec![], Some(e)),
     };
-    Boots { list, bios_ms, problem }
+    // 101 program, 102 driver, 103 service, 109 device
+    let hits = if problem.is_none() { log("EventID=101 or EventID=102 or EventID=103 or EventID=109", 500).map(|x| crate::slow::parse(&x)).unwrap_or_default() } else { vec![] };
+    Boots { list, bios_ms, problem, hits }
 }
 
-fn log() -> Res<String> {
+fn log(events: &str, count: u32) -> Res<String> {
     let out = Command::new("wevtutil")
-        .args(["qe", "Microsoft-Windows-Diagnostics-Performance/Operational", "/q:*[System[(EventID=100)]]", "/c:30", "/rd:true", "/f:xml"])
+        .args(["qe", "Microsoft-Windows-Diagnostics-Performance/Operational", &format!("/q:*[System[({events})]]"), &format!("/c:{count}"), "/rd:true", "/f:xml", "/uni:true"])
         .creation_flags(NO_WINDOW)
         .output()
         .map_err(|e| format!("Журнал загрузок не читается: {e}"))?;
     if !out.status.success() {
         return Err(if crate::win::is_admin() { "Windows не дала прочитать журнал загрузок." } else { "Журнал загрузок виден только с правами администратора." }.into());
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    // UTF-16, because the default is the console code page and would spoil names and paths.
+    let units: Vec<u16> = out.stdout.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    Ok(String::from_utf16_lossy(&units))
 }
 
 fn parse(xml: &str) -> Vec<Boot> {
@@ -93,7 +99,7 @@ fn parse(xml: &str) -> Vec<Boot> {
     }).collect()
 }
 
-fn field<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
+pub fn field<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
     ['\'', '"'].iter().find_map(|q| {
         let tag = format!("Name={q}{name}{q}>");
         let a = xml.find(&tag)? + tag.len();
@@ -102,7 +108,7 @@ fn field<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// "2026-12-27T07:17:41.79Z" -> unix seconds
-fn unix(s: &str) -> Option<u64> {
+pub fn unix(s: &str) -> Option<u64> {
     let n = |a: usize, b: usize| s.get(a..b)?.parse::<i64>().ok();
     let (y, m, d) = (n(0, 4)?, n(5, 7)?, n(8, 10)?);
     let (y, m) = if m > 2 { (y, m - 3) } else { (y - 1, m + 9) };

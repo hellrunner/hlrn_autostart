@@ -1,6 +1,10 @@
 //! What is worth switching off or postponing, and why.
 use crate::about::{matches, stem};
 use crate::model::*;
+use crate::slow::Slow;
+
+/// Slower than this is worth mentioning even for an unknown program.
+const HEAVY_MS: u32 = 3000;
 
 /// (pattern as in about.rs; what to do; why)
 const RULES: &[(&str, Want, &str)] = &[
@@ -56,6 +60,21 @@ pub fn advise(i: &Item) -> Option<(State, &'static str)> {
     Some((to, why))
 }
 
+/// The same, backed by what Windows measured on this computer. An entry without a rule of its own
+/// is worth postponing if it was slow and nothing important depends on it.
+pub fn advise_measured(i: &Item, slow: Option<&Slow>) -> Option<(State, String)> {
+    let seen = slow.filter(|s| !s.windows).map(|s| format!("По замерам Windows запускается {}.", seconds(s.total_ms)));
+    if let Some((to, why)) = advise(i) {
+        return Some((to, match seen { Some(m) if !i.missing => format!("{why} {m}"), _ => why.to_string() }));
+    }
+    let heavy = slow.is_some_and(|s| s.total_ms >= HEAVY_MS) && !i.system && i.locked.is_none() && i.warning.is_none() && i.source.can_delay() && i.state == State::On;
+    if heavy { Some((State::Delay(60), format!("{} Можно запускать чуть позже.", seen?))) } else { None }
+}
+
+pub fn seconds(ms: u32) -> String {
+    format!("{},{} с", ms / 1000, ms % 1000 / 100)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -65,6 +84,24 @@ mod tests {
             source, name: name.into(), command: String::new(), exe: String::new(), publisher: String::new(), about: String::new(),
             warning: None, state, running: None, missing: false, system: false, locked: None,
         }
+    }
+
+    #[test]
+    fn measured() {
+        let run = || Source::Run { machine: false, wow: false, name: "x".into() };
+        let slow = |ms, windows| Slow { name: "x".into(), path: String::new(), source: Some(run()), windows, boots: 1, total_ms: ms, extra_ms: 1, last: 0 };
+        let steam = item("Steam", run(), State::On);
+        assert!(advise_measured(&steam, Some(&slow(11300, false))).unwrap().1.ends_with("запускается 11,3 с."));
+        assert!(!advise_measured(&steam, None).unwrap().1.contains("замерам"));
+        let mut other = item("Other", run(), State::On);
+        assert_eq!(advise_measured(&other, Some(&slow(4000, false))).unwrap().0, State::Delay(60));
+        assert!(advise_measured(&other, Some(&slow(900, false))).is_none());
+        assert!(advise_measured(&other, None).is_none());
+        other.warning = Some("important".into());
+        assert!(advise_measured(&other, Some(&slow(4000, false))).is_none());
+        other.warning = None;
+        other.state = State::Delay(30);
+        assert!(advise_measured(&other, Some(&slow(4000, false))).is_none());
     }
 
     #[test]

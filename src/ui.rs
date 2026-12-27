@@ -1,4 +1,4 @@
-use crate::advice::advise;
+use crate::advice::{advise_measured, seconds};
 use crate::boot::{self, Boots};
 use crate::change::History;
 use crate::model::*;
@@ -6,6 +6,7 @@ use crate::scan;
 use crate::seen::{self, Seen};
 use crate::settings::Settings;
 use crate::setup;
+use crate::slow::{self, Slow};
 use crate::win;
 use eframe::egui::{self, Color32, RichText};
 use std::collections::HashMap;
@@ -227,6 +228,7 @@ pub struct App {
     problems: Vec<String>,
     loading: Option<Receiver<Scan>>,
     boots: Boots,
+    slow: Vec<Slow>,
     confirm_restart: bool,
     confirm_uninstall: bool,
     installed: bool,
@@ -274,6 +276,7 @@ impl App {
             problems: vec![],
             loading: None,
             boots: Boots::default(),
+            slow: vec![],
             confirm_restart: false,
             confirm_uninstall: matches!(start, Start::Uninstall),
             installed: setup::is_installed(),
@@ -377,6 +380,10 @@ impl App {
         self.seen = Some(now);
     }
 
+    fn advice(&self, i: &Item) -> Option<(State, String)> {
+        advise_measured(i, self.slow.iter().find(|s| s.source.as_ref() == Some(&i.source)))
+    }
+
     fn is_new(&self, i: &Item) -> bool {
         self.settings.mark_new && self.seen.as_ref().is_some_and(|s| s.is_new(i))
     }
@@ -449,7 +456,7 @@ impl App {
         ui.horizontal(|ui| {
             let count = |tab| self.items.iter().filter(|i| i.source.tab() == tab && (self.settings.show_system || !i.system)).count();
             let tabs = [
-                (Tab::Advice, format!("СОВЕТЫ ({})", self.items.iter().filter(|i| advise(i).is_some()).count())),
+                (Tab::Advice, format!("СОВЕТЫ ({})", self.items.iter().filter(|i| self.advice(i).is_some()).count())),
                 (Tab::Programs, format!("ПРОГРАММЫ ({})", count(Tab::Programs))),
                 (Tab::Tasks, format!("ЗАДАЧИ ({})", count(Tab::Tasks))),
                 (Tab::Services, format!("СЛУЖБЫ ({})", count(Tab::Services))),
@@ -578,7 +585,7 @@ impl App {
     }
 
     fn advice_tab(&self, ui: &mut egui::Ui) -> Option<Action> {
-        let list: Vec<_> = self.items.iter().filter_map(|i| advise(i).map(|(to, why)| (i, to, why))).collect();
+        let list: Vec<_> = self.items.iter().filter_map(|i| self.advice(i).map(|(to, why)| (i, to, why))).collect();
         if list.is_empty() {
             if self.loading.is_none() {
                 ui.label("Всё в порядке: отключать больше нечего.");
@@ -648,16 +655,66 @@ impl App {
         undo
     }
 
-    fn boot_tab(&mut self, ui: &mut egui::Ui) {
+    /// Programs Windows blamed for a slow start.
+    fn slow_card(&self, ui: &mut egui::Ui, now: u64) -> Option<(Item, State)> {
+        let mut act = None;
+        let shown: Vec<&Slow> = self.slow.iter().filter(|s| !s.windows || self.settings.show_system).collect();
+        card(ui, |ui| {
+            ui.label(bold("КТО ТОРМОЗИТ", 16.0).color(RED));
+            if shown.is_empty() {
+                ui.label("Windows не отметила ни одной медленной программы. Она записывает только те, что запускались заметно дольше обычного.");
+            }
+            let mut outside = false;
+            for s in shown {
+                let item = s.source.as_ref().and_then(|src| self.items.iter().find(|i| i.source == *src));
+                if item.is_none() && !s.windows && !outside {
+                    outside = true;
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Нет в автозапуске, но мешали старту. Скорее всего, их открыли сразу после входа.").small().color(DIM));
+                }
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(ui.available_width() - 150.0);
+                        ui.add(egui::Label::new(plus(&s.name)).truncate()).on_hover_text(&s.path);
+                        ui.label(RichText::new(format!(
+                            "запускается {}, на {} дольше обычного · загрузок: {} из {} · последний раз {}",
+                            seconds(s.total_ms), seconds(s.extra_ms), s.boots, self.boots.list.len(), ago(now.saturating_sub(s.last))
+                        )).size(13.0).color(DIM));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match item {
+                        _ if s.windows => {
+                            ui.weak("часть Windows");
+                        }
+                        Some(i) if i.state == State::On && i.warning.is_some() => {
+                            ui.weak("лучше не трогать").on_hover_text(i.warning.as_deref().unwrap_or_default());
+                        }
+                        Some(i) if i.locked.is_none() && i.state == State::On => {
+                            let to = if i.source.can_delay() { State::Delay(self.settings.delay) } else { State::Later };
+                            if ui.button("Отложить").on_hover_text(format!("Запускать {}", to.label())).clicked() {
+                                act = Some((i.clone(), to));
+                            }
+                        }
+                        Some(i) if i.state != State::On => {
+                            ui.weak(format!("уже {}", i.state.label()));
+                        }
+                        _ => {}
+                    });
+                });
+            }
+        });
+        act
+    }
+
+    fn boot_tab(&mut self, ui: &mut egui::Ui) -> Option<(Item, State)> {
         if let Some(p) = &self.boots.problem {
             ui.colored_label(RED, p);
-            return;
+            return None;
         }
         let Some(last) = self.boots.list.first().copied() else {
             if self.loading.is_none() {
                 ui.label("Windows ещё не записала ни одной загрузки. Перезагрузи компьютер и загляни сюда через пару минут.");
             }
-            return;
+            return None;
         };
         let changes: Vec<u64> = self.history.iter().flat_map(|h| &h.records).filter(|r| !r.undone).map(|r| r.time).collect();
         let cmp = boot::compare(&self.boots.list, &changes);
@@ -704,6 +761,7 @@ impl App {
             ui.weak(format!("До Windows, BIOS: {} при последнем включении. От автозапуска не зависит, меняется в настройках BIOS.", seconds(ms)));
         }
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let act = self.slow_card(ui, now);
         let (first, latest) = (changes.iter().min().copied(), changes.iter().max().copied());
         egui::Grid::new("boots").num_columns(5).spacing([34.0, 8.0]).show(ui, |ui| {
             for t in ["Когда", "Всего", "До рабочего стола", "Догрузка программ", ""] {
@@ -724,6 +782,7 @@ impl App {
                 ui.end_row();
             }
         });
+        act
     }
 
     fn settings_tab(&mut self, ui: &mut egui::Ui) -> Option<Action> {
@@ -906,10 +965,6 @@ impl App {
     }
 }
 
-fn seconds(ms: u32) -> String {
-    format!("{},{} с", ms / 1000, ms % 1000 / 100)
-}
-
 fn ago(secs: u64) -> String {
     match secs {
         0..60 => "только что".into(),
@@ -936,6 +991,7 @@ impl App {
     fn draw(&mut self, ui: &mut egui::Ui) -> Option<Action> {
         if let Some(scan) = self.loading.as_ref().and_then(|rx| rx.try_recv().ok()) {
             (self.items, self.problems, self.boots) = scan;
+            self.slow = slow::group(&self.boots.hits, &self.items, &self.boots.list);
             self.update_seen();
             self.loading = None;
         }
@@ -982,7 +1038,9 @@ impl App {
                         return;
                     }
                     if self.tab == Tab::Boot {
-                        self.boot_tab(ui);
+                        if let Some((item, to)) = self.boot_tab(ui) {
+                            action = Some(Action::Set(item, to));
+                        }
                         return;
                     }
                     if self.tab == Tab::History {
@@ -1032,7 +1090,7 @@ mod tests {
 
     fn app(items: Vec<Item>, ctx: &egui::Context) -> App {
         App {
-            history: Err("test".into()), boots: Boots::default(), confirm_restart: false, confirm_uninstall: false, installed: false, seen: None, items, problems: vec![], loading: None, tab: Tab::Programs, search: String::new(),
+            history: Err("test".into()), boots: Boots::default(), slow: vec![], confirm_restart: false, confirm_uninstall: false, installed: false, seen: None, items, problems: vec![], loading: None, tab: Tab::Programs, search: String::new(),
             delays: HashMap::new(), confirm: None, message: None, admin: true, demo: false, settings: Settings::default(), saved: Settings::default(), confirm_restore: false, art: Art::new(ctx),
         }
     }
@@ -1141,6 +1199,24 @@ mod tests {
         assert!(!a.confirm_uninstall);
         click(&mut a, &ctx, "Удалить программу");
         assert!(matches!(click(&mut a, &ctx, "Удалить и вернуть автозапуск как было"), Some(Action::Uninstall(true))));
+    }
+
+    #[test]
+    fn slow_program_can_be_postponed() {
+        let ctx = test_ctx();
+        let mut a = app(vec![item("Steam", None, State::On), item("Fan", Some("careful"), State::On)], &ctx);
+        a.boots.list = vec![boot::Boot { time: 1, desktop_ms: 1, settle_ms: 1 }];
+        let slow = |i: &Item| Slow { name: i.name.clone(), path: "p".into(), source: Some(i.source.clone()), windows: false, boots: 1, total_ms: 11300, extra_ms: 6300, last: 1 };
+        a.slow = vec![slow(&a.items[0])];
+        a.tab = Tab::Boot;
+        assert_eq!(set(click(&mut a, &ctx, "Отложить")), Some(State::Delay(30)));
+        a.items[0].state = State::Delay(25);
+        frame(&mut a, &ctx, vec![]);
+        assert!(frame(&mut a, &ctx, vec![]).1.iter().any(|t| t.0 == "уже через 25 с"));
+        a.slow = vec![slow(&a.items[1])];
+        frame(&mut a, &ctx, vec![]);
+        let seen = frame(&mut a, &ctx, vec![]).1;
+        assert!(seen.iter().any(|t| t.0 == "лучше не трогать") && !seen.iter().any(|t| t.0 == "Отложить"));
     }
 
     #[test]

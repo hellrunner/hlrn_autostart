@@ -9,6 +9,7 @@ mod scan;
 mod seen;
 mod settings;
 mod setup;
+mod slow;
 mod text;
 mod ui;
 mod win;
@@ -18,13 +19,17 @@ use model::State;
 
 pub const MIN_WIDTH: f32 = 900.0;
 
-/// Command line, for checks: --list | --set <place> <name> on|off|later|<seconds> | --undo-last | --install | --uninstall-quiet keep|restore
+/// Command line, for checks: --list | --slow | --set <place> <name> on|off|later|<seconds> | --undo-last | --install | --uninstall-quiet keep|restore
 /// <place> is a Source variant name: Run, Folder, Task, Service.
 fn cli(args: &[String]) -> Result<String, String> {
     let mut h = History::load()?;
     let (items, problems) = scan::scan(&h.touched_services());
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["--list"] => serde_json::to_string_pretty(&serde_json::json!({ "items": items, "problems": problems })).map_err(|e| e.to_string()),
+        ["--slow"] => {
+            let b = boot::read();
+            Ok(slow::group(&b.hits, &items, &b.list).iter().map(|s| format!("{s:?}\n")).collect())
+        }
         ["--set", place, name, to] => {
             let found: Vec<_> = items.iter().filter(|i| i.name == name && format!("{:?}", i.source).starts_with(&format!("{place} "))).collect();
             let [item] = found[..] else { return Err(format!("found {} entries", found.len())) };

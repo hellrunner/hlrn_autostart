@@ -2,6 +2,7 @@
 use crate::boot::{Boot, Boots};
 use crate::change::Record;
 use crate::model::*;
+use crate::slow::Hit;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn now() -> u64 {
@@ -57,5 +58,15 @@ pub fn records() -> Vec<Record> {
 pub fn boots() -> Boots {
     let ms = [(7400, 9300), (7600, 9900), (7500, 9100), (7700, 12800), (7800, 12200), (8200, 13100), (7500, 13000), (8300, 14900)];
     let list = ms.iter().enumerate().map(|(i, &(d, s))| Boot { time: now() - 3600 * 5 - 86400 * i as u64 * 14 / 10, desktop_ms: d, settle_ms: s }).collect();
-    Boots { list, bios_ms: Some(9600), problem: None }
+    let list: Vec<Boot> = list;
+    let hit = |boot: usize, name: &str, path: &str, total_ms, extra_ms| Hit { boot: list[boot].time, name: name.into(), path: path.into(), total_ms, extra_ms };
+    let hits = vec![
+        hit(3, "Steam", r"C:\Program Files (x86)\Steam\steam.exe", 8400, 3100),
+        hit(5, "Steam Client WebHelper", r"C:\Program Files (x86)\Steam\bin\steamwebhelper.exe", 4600, 2000),
+        hit(0, "Epic Games Launcher", r"C:\Program Files\Epic Games\EpicGamesLauncher.exe", 6200, 2700),
+        hit(1, "Epic Games Launcher", r"C:\Program Files\Epic Games\EpicGamesLauncher.exe", 5800, 2300),
+        hit(0, "Razer App Engine", r"C:\Program Files\Razer\RazerAppEngine.exe", 3900, 1200),
+        hit(2, "Blender", r"C:\Program Files\Blender\blender.exe", 14200, 9000),
+    ];
+    Boots { list, bios_ms: Some(9600), problem: None, hits }
 }
