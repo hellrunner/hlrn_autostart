@@ -1,0 +1,17 @@
+name: Совет или описание программы
+description: Добавить программу, которую hlrn_autostart ещё не знает
+labels: [enhancement]
+body:
+  - type: input
+    id: name
+    attributes:
+      label: Название записи и имя exe
+      placeholder: "Discord, Discord.exe"
+    validations:
+      required: true
+  - type: textarea
+    id: about
+    attributes:
+      label: Что это и что будет, если отключить
+    validations:
+      required: true

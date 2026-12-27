@@ -2,6 +2,11 @@
 <h1 align="center">hlrn_autostart</h1>
 <p align="center">Менеджер автозапуска для Windows. Показывает всё, что стартует вместе с системой, и помогает убрать лишнее.</p>
 <p align="center"><a href="https://github.com/hellrunner/hlrn_autostart/releases/latest"><b>Скачать</b></a> · один exe, без установки · Windows 10 и 11, 64 бита</p>
+<p align="center">
+  <a href="https://github.com/hellrunner/hlrn_autostart/actions/workflows/build.yml"><img src="https://github.com/hellrunner/hlrn_autostart/actions/workflows/build.yml/badge.svg" alt="Сборка"></a>
+  <a href="https://github.com/hellrunner/hlrn_autostart/releases/latest"><img src="https://img.shields.io/github/v/release/hellrunner/hlrn_autostart?color=721919&label=%D0%B2%D0%B5%D1%80%D1%81%D0%B8%D1%8F" alt="Версия"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-721919" alt="Лицензия MIT"></a>
+</p>
 
 ![Советы](docs/advice.png)
 
@@ -46,4 +51,7 @@
 
 Интерфейс на [egui](https://github.com/emilk/egui). Иконки рисует `python assets\draw_icon.py preview.png`, вариант выбирается при сборке: `$env:HLRN_ICON='A'`, ещё есть C и D.
 
-История версий - в [CHANGELOG.md](CHANGELOG.md).
+## Участие и лицензия
+Нашёл ошибку или незнакомую программе запись - [напиши](https://github.com/hellrunner/hlrn_autostart/issues/new/choose). Как помочь с кодом - в [CONTRIBUTING.md](CONTRIBUTING.md), история версий - в [CHANGELOG.md](CHANGELOG.md).
+
+Лицензия [MIT](LICENSE): можно пользоваться, менять и распространять, указав автора. Гарантий нет.
