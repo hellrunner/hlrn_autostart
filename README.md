@@ -4,8 +4,6 @@
 <p align="center"><a href="https://github.com/hellrunner/hlrn_autostart/releases/latest"><b>Скачать</b></a> · один exe, без установки · Windows 10 и 11, 64 бита</p>
 <p align="center">
   <a href="https://github.com/hellrunner/hlrn_autostart/actions/workflows/build.yml"><img src="https://github.com/hellrunner/hlrn_autostart/actions/workflows/build.yml/badge.svg" alt="Сборка"></a>
-  <a href="https://github.com/hellrunner/hlrn_autostart/releases/latest"><img src="https://img.shields.io/github/v/release/hellrunner/hlrn_autostart?color=721919&label=%D0%B2%D0%B5%D1%80%D1%81%D0%B8%D1%8F" alt="Версия"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-721919" alt="Лицензия MIT"></a>
 </p>
 
 ![Советы](docs/advice.png)
