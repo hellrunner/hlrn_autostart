@@ -1,6 +1,6 @@
 [package]
 name = "hlrn_autostart"
-version = "1.2.1"
+version = "1.3.0"
 description = "Startup manager for Windows"
 license = "MIT"
 repository = "https://github.com/hellrunner/hlrn_autostart"
@@ -10,7 +10,7 @@ edition = "2024"
 eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_System_TaskScheduler", "Win32_System_Services", "Win32_Storage_FileSystem", "Win32_Security", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_System_TaskScheduler", "Win32_System_Services", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties", "Win32_Globalization", "Win32_System_Power", "Win32_System_Registry", "Win32_System_Time", "Win32_System_Wmi", "Win32_System_Rpc", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 winreg = "0.56.0"
 
 [profile.release]

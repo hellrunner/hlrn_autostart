@@ -9,6 +9,7 @@ mod scan;
 mod seen;
 mod settings;
 mod setup;
+mod sleep;
 mod slow;
 mod text;
 mod ui;
@@ -19,11 +20,14 @@ use model::State;
 
 pub const MIN_WIDTH: f32 = 900.0;
 
-/// Command line, for checks: --list | --slow | --set <place> <name> on|off|later|<seconds> | --undo-last | --install | --uninstall-quiet keep|restore
-/// <place> is a Source variant name: Run, Folder, Task, Service.
+/// Command line, for checks: --list | --slow | --set <place> <name> on|off|later|wake|nowake|<seconds> | --undo-last | --install | --uninstall-quiet keep|restore
+/// <place> is a Source variant name: Run, Folder, Task, Service, Wake, WakeTask.
 fn cli(args: &[String]) -> Result<String, String> {
     let mut h = History::load()?;
-    let (items, problems) = scan::scan(&h.touched_services());
+    let (mut items, mut problems) = scan::scan(&h.touched_services());
+    let (wake, _, more) = sleep::entries(&h.touched());
+    items.extend(wake);
+    problems.extend(more);
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["--list"] => serde_json::to_string_pretty(&serde_json::json!({ "items": items, "problems": problems })).map_err(|e| e.to_string()),
         ["--slow"] => {
@@ -37,6 +41,8 @@ fn cli(args: &[String]) -> Result<String, String> {
                 "on" => State::On,
                 "off" => State::Off,
                 "later" => State::Later,
+                "wake" => State::Wakes,
+                "nowake" => State::NoWake,
                 n => State::Delay(n.parse().map_err(|_| "bad state")?),
             };
             h.change(item, to).map(|_| "ok".into())
@@ -67,6 +73,7 @@ fn main() -> eframe::Result {
     let tab = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["--open", "programs"] => Some(model::Tab::Programs),
         ["--open", "tasks"] => Some(model::Tab::Tasks),
+        ["--open", "sleep"] => Some(model::Tab::Sleep),
         ["--open", "boot"] => Some(model::Tab::Boot),
         ["--open", "services"] => Some(model::Tab::Services),
         ["--open", "advice"] => Some(model::Tab::Advice),

@@ -78,17 +78,8 @@ pub fn read() -> Boots {
 }
 
 fn log(events: &str, count: u32) -> Res<String> {
-    let out = Command::new("wevtutil")
-        .args(["qe", "Microsoft-Windows-Diagnostics-Performance/Operational", &format!("/q:*[System[({events})]]"), &format!("/c:{count}"), "/rd:true", "/f:xml", "/uni:true"])
-        .creation_flags(NO_WINDOW)
-        .output()
-        .map_err(|e| format!("Журнал загрузок не читается: {e}"))?;
-    if !out.status.success() {
-        return Err(if crate::win::is_admin() { "Windows не дала прочитать журнал загрузок." } else { "Журнал загрузок виден только с правами администратора." }.into());
-    }
-    // UTF-16, because the default is the console code page and would spoil names and paths.
-    let units: Vec<u16> = out.stdout.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
-    Ok(String::from_utf16_lossy(&units))
+    crate::win::events("Microsoft-Windows-Diagnostics-Performance/Operational", events, count)
+        .ok_or_else(|| if crate::win::is_admin() { "Windows не дала прочитать журнал загрузок." } else { "Журнал загрузок виден только с правами администратора." }.into())
 }
 
 fn parse(xml: &str) -> Vec<Boot> {

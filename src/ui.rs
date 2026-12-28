@@ -6,6 +6,7 @@ use crate::scan;
 use crate::seen::{self, Seen};
 use crate::settings::Settings;
 use crate::setup;
+use crate::sleep::{self, Sleep};
 use crate::slow::{self, Slow};
 use crate::win;
 use eframe::egui::{self, Color32, RichText};
@@ -220,7 +221,7 @@ fn resize_edges(ctx: &egui::Context, rect: egui::Rect) {
     }
 }
 
-type Scan = (Vec<Item>, Vec<String>, Boots);
+type Scan = (Vec<Item>, Vec<String>, Boots, Sleep);
 
 pub struct App {
     history: Result<History, String>,
@@ -228,6 +229,7 @@ pub struct App {
     problems: Vec<String>,
     loading: Option<Receiver<Scan>>,
     boots: Boots,
+    sleep: Sleep,
     slow: Vec<Slow>,
     confirm_restart: bool,
     confirm_uninstall: bool,
@@ -276,6 +278,7 @@ impl App {
             problems: vec![],
             loading: None,
             boots: Boots::default(),
+            sleep: Sleep::default(),
             slow: vec![],
             confirm_restart: false,
             confirm_uninstall: matches!(start, Start::Uninstall),
@@ -300,18 +303,27 @@ impl App {
     /// Scan in the background so the window never freezes.
     fn refresh(&mut self, ctx: &egui::Context) {
         let touched = self.history.as_ref().map(|h| h.touched_services()).unwrap_or_default();
+        let all_touched = self.history.as_ref().map(|h| h.touched()).unwrap_or_default();
         let (tx, rx) = channel();
         let demo = self.demo;
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             if demo {
-                let _ = tx.send((crate::demo::items(), vec![], crate::demo::boots()));
+                let _ = tx.send((crate::demo::items(), vec![], crate::demo::boots(), crate::demo::sleep()));
                 ctx.request_repaint();
                 return;
             }
             let boots = std::thread::spawn(boot::read);
-            let (items, problems) = scan::scan(&touched);
-            let _ = tx.send((items, problems, boots.join().unwrap_or_default()));
+            let sleep = std::thread::spawn(sleep::read);
+            let wake = std::thread::spawn(move || sleep::entries(&all_touched));
+            let (mut items, mut problems) = scan::scan(&touched);
+            let mut sleep = sleep.join().unwrap_or_default();
+            if let Ok((more, names, trouble)) = wake.join() {
+                items.extend(more);
+                problems.extend(trouble);
+                sleep.names = names;
+            }
+            let _ = tx.send((items, problems, boots.join().unwrap_or_default(), sleep));
             ctx.request_repaint();
         });
         self.loading = Some(rx);
@@ -341,12 +353,12 @@ impl App {
         let result = match &mut self.history {
             Err(e) => Err(format!("Изменения запрещены: без истории их нельзя отменить. {e}")),
             Ok(h) => match action {
-                Action::Set(item, to) => h.change(&item, to).map(|_| format!("{}: {}. Подействует при следующем входе в Windows.", item.name, to.label())),
+                Action::Set(item, to) => h.change(&item, to).map(|_| format!("{}: {}.{}", item.name, to.label(), when(&[&item]))),
                 Action::SetAll(list) => {
                     let total = list.len();
                     let bad: Vec<String> = list.iter().filter_map(|(i, to)| h.change(i, *to).err().map(|e| format!("{}: {e}", i.name))).collect();
                     if bad.is_empty() {
-                        Ok(format!("Готово, изменено: {total}. Подействует при следующем входе в Windows."))
+                        Ok(format!("Готово, изменено: {total}.{}", when(&list.iter().map(|x| &x.0).collect::<Vec<_>>())))
                     } else {
                         Err(format!("Изменено {} из {total}. Не вышло: {}", total - bad.len(), bad.join("; ")))
                     }
@@ -383,6 +395,9 @@ impl App {
     fn advice(&self, i: &Item) -> Option<(State, String)> {
         if self.own_delay(i) && !i.missing {
             return None;
+        }
+        if i.source.tab() == Tab::Sleep {
+            return self.sleep.advise(i);
         }
         advise_measured(i, self.slow.iter().find(|s| s.source.as_ref() == Some(&i.source)))
     }
@@ -472,6 +487,7 @@ impl App {
                 (Tab::Tasks, format!("ЗАДАЧИ ({})", count(Tab::Tasks))),
                 (Tab::Services, format!("СЛУЖБЫ ({})", count(Tab::Services))),
                 (Tab::Boot, "ВРЕМЯ ЗАГРУЗКИ".into()),
+                (Tab::Sleep, "СОН".into()),
                 (Tab::History, "ИСТОРИЯ".into()),
             ];
             egui::Frame::new().stroke(egui::Stroke::new(1.0, veil(26))).corner_radius(2).inner_margin(3).show(ui, |ui| {
@@ -490,7 +506,7 @@ impl App {
                 }
             });
         });
-        if !matches!(self.tab, Tab::History | Tab::Advice | Tab::Boot | Tab::Settings) {
+        if !matches!(self.tab, Tab::History | Tab::Advice | Tab::Boot | Tab::Sleep | Tab::Settings) {
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Поиск").desired_width(260.0).margin(egui::Margin::symmetric(10, 6)));
                 ui.checkbox(&mut self.settings.show_system, "Показать системные");
@@ -619,7 +635,7 @@ impl App {
                         ui.set_width(ui.available_width() - 130.0);
                         ui.add(egui::Label::new(plus(&item.name)).truncate());
                         ui.label(why);
-                        if let (Some(w), false, State::Off) = (&item.warning, item.missing, to) {
+                        if let (Some(w), false, State::Off) = (&item.warning, item.missing, if to == State::NoWake { State::Off } else { to }) {
                             ui.colored_label(RED, w);
                         }
                         ui.label(RichText::new(format!("{} · сейчас: {}", item.source.place(), item.state.label())).small().color(DIM));
@@ -628,6 +644,7 @@ impl App {
                         let text = match to {
                             State::Off if matches!(item.source, Source::Service { .. }) => "Вручную".to_string(),
                             State::Off => "Выключить".into(),
+                            State::NoWake => "Не будить".into(),
                             State::Delay(s) => format!("Через {s} с"),
                             _ => "Отложить".into(),
                         };
@@ -796,6 +813,106 @@ impl App {
         act
     }
 
+    fn sleep_tab(&self, ui: &mut egui::Ui) -> Option<(Item, State)> {
+        if self.loading.is_some() {
+            return None;
+        }
+        let s = &self.sleep;
+        let title = |ui: &mut egui::Ui, t: &str| ui.label(bold(t, 16.0).color(RED));
+        card(ui, |ui| {
+            title(ui, "КТО НЕ ДАЁТ УСНУТЬ");
+            let idle = |secs: u32| if secs == 0 { "никогда".to_string() } else { format!("через {} без дела", sleep::length(secs as u64)) };
+            match (s.idle, s.idle_battery) {
+                (Some(0), None) => {
+                    ui.label("Сам компьютер не засыпает: так стоит в настройках Windows. Это \"Параметры\" - \"Система\" - \"Питание\".");
+                }
+                (Some(ac), None) => {
+                    ui.label(format!("Компьютер засыпает сам {}.", idle(ac)));
+                }
+                (Some(ac), Some(dc)) => {
+                    ui.label(format!("Компьютер засыпает сам. От сети: {}. От батареи: {}.", idle(ac), idle(dc)));
+                }
+                _ => {}
+            }
+            match &s.blockers {
+                None => {
+                    ui.colored_label(RED, "Кто мешает прямо сейчас, видно только с правами администратора.");
+                }
+                Some(b) if b.is_empty() => {
+                    ui.label("Сейчас ни одна программа не мешает.");
+                }
+                Some(list) => {
+                    for b in list {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(plus(&b.who));
+                            ui.label(b.what);
+                            if !b.reason.is_empty() {
+                                ui.weak(&b.reason);
+                            }
+                        });
+                    }
+                }
+            }
+        });
+        let mut act = None;
+        card(ui, |ui| {
+            title(ui, "КТО МОЖЕТ РАЗБУДИТЬ");
+            let list: Vec<&Item> = self.items.iter().filter(|i| i.source.tab() == Tab::Sleep).collect();
+            if list.is_empty() {
+                ui.label("Ни одно устройство и ни одна задача будить компьютер не могут.");
+            }
+            for i in list {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(ui.available_width() - 190.0);
+                        ui.add(egui::Label::new(plus(&i.name)).truncate()).on_hover_text(&i.name);
+                        let n = s.woke(&i.source);
+                        let woke = if n > 0 { format!(" Пробуждений: {n} из {}.", s.wakes.len()) } else { String::new() };
+                        ui.label(RichText::new(format!("{}{woke}", i.about)).size(13.0).color(DIM));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match (&i.locked, i.state) {
+                        (Some(why), _) => {
+                            ui.add(egui::Label::new(RichText::new(why).weak()).wrap());
+                        }
+                        (None, State::NoWake) => {
+                            if ui.button("Разрешить будить").on_hover_text("Сейчас не будит").clicked() {
+                                act = Some((i.clone(), State::Wakes));
+                            }
+                        }
+                        _ => {
+                            if ui.button("Запретить будить").on_hover_text(i.warning.as_deref().unwrap_or_default()).clicked() {
+                                act = Some((i.clone(), State::NoWake));
+                            }
+                        }
+                    });
+                });
+            }
+            for t in &s.timers {
+                ui.label(t);
+            }
+        });
+        card(ui, |ui| {
+            title(ui, "КТО БУДИЛ");
+            if let Some(p) = &s.problem {
+                ui.colored_label(RED, p);
+            } else if s.wakes.is_empty() {
+                ui.label("В журнале Windows пробуждений нет.");
+            }
+            if s.modern {
+                ui.weak("У этого компьютера современный режим ожидания: в нём Windows записывает не все пробуждения.");
+            }
+            egui::Grid::new("wakes").num_columns(3).spacing([28.0, 7.0]).show(ui, |ui| {
+                for w in s.wakes.iter().take(15) {
+                    ui.label(bold(win::local_time(w.time), 14.5));
+                    ui.label(format!("проспал {}", sleep::length(w.slept)));
+                    ui.label(&w.why);
+                    ui.end_row();
+                }
+            });
+        });
+        act
+    }
+
     fn settings_tab(&mut self, ui: &mut egui::Ui) -> Option<Action> {
         let mut act = None;
         let title = |ui: &mut egui::Ui, t: &str| {
@@ -842,7 +959,7 @@ impl App {
             title(ui, "ПОВЕДЕНИЕ");
             line(ui, "Какую вкладку открывать при запуске", |ui| {
                 // Right to left, so listed backwards.
-                for (tab, name) in [(Tab::Boot, "Время загрузки"), (Tab::Services, "Службы"), (Tab::Tasks, "Задачи"), (Tab::Programs, "Программы"), (Tab::Advice, "Советы")] {
+                for (tab, name) in [(Tab::Sleep, "Сон"), (Tab::Boot, "Время загрузки"), (Tab::Services, "Службы"), (Tab::Tasks, "Задачи"), (Tab::Programs, "Программы"), (Tab::Advice, "Советы")] {
                     ui.selectable_value(&mut s.start_tab, tab, name);
                 }
             });
@@ -976,6 +1093,12 @@ impl App {
     }
 }
 
+/// Startup changes wait for the next logon, wake changes don't.
+fn when(items: &[&Item]) -> &'static str {
+    let wake = items.iter().filter(|i| i.source.tab() == Tab::Sleep).count();
+    if wake == items.len() { " Действует сразу." } else if wake == 0 { " Подействует при следующем входе в Windows." } else { " Сон - сразу, автозапуск - при следующем входе в Windows." }
+}
+
 fn ago(secs: u64) -> String {
     match secs {
         0..60 => "только что".into(),
@@ -1001,7 +1124,7 @@ impl App {
     /// Draws the window and returns what the user asked for.
     fn draw(&mut self, ui: &mut egui::Ui) -> Option<Action> {
         if let Some(scan) = self.loading.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            (self.items, self.problems, self.boots) = scan;
+            (self.items, self.problems, self.boots, self.sleep) = scan;
             self.slow = slow::group(&self.boots.hits, &self.items, &self.boots.list);
             self.update_seen();
             self.loading = None;
@@ -1054,6 +1177,13 @@ impl App {
                         }
                         return;
                     }
+                    if self.tab == Tab::Sleep {
+                        if let Some((item, to)) = self.sleep_tab(ui) {
+                            // Forbidding always asks: the computer may stop waking the way its owner is used to.
+                            if to == State::NoWake { self.confirm = Some((item, to)) } else { action = Some(Action::Set(item, to)) }
+                        }
+                        return;
+                    }
                     if self.tab == Tab::History {
                         action = self.history_tab(ui).map(Action::Undo);
                         return;
@@ -1101,7 +1231,7 @@ mod tests {
 
     fn app(items: Vec<Item>, ctx: &egui::Context) -> App {
         App {
-            history: Err("test".into()), boots: Boots::default(), slow: vec![], confirm_restart: false, confirm_uninstall: false, installed: false, seen: None, items, problems: vec![], loading: None, tab: Tab::Programs, search: String::new(),
+            history: Err("test".into()), boots: Boots::default(), sleep: Sleep::default(), slow: vec![], confirm_restart: false, confirm_uninstall: false, installed: false, seen: None, items, problems: vec![], loading: None, tab: Tab::Programs, search: String::new(),
             delays: HashMap::new(), confirm: None, message: None, admin: true, demo: false, settings: Settings::default(), saved: Settings::default(), confirm_restore: false, art: Art::new(ctx),
         }
     }
@@ -1272,6 +1402,35 @@ mod tests {
         a.items[0].state = State::On;
         a.tab = Tab::Programs;
         assert_eq!(set(click(&mut a, &ctx, "Через")), Some(State::Delay(75)));
+    }
+
+    #[test]
+    fn waking_is_forbidden_after_a_question() {
+        let ctx = test_ctx();
+        let source = Source::Wake { ids: vec!["net".into()] };
+        let mut a = app(vec![sleep::entry(source.clone(), "Card".into(), sleep::NETWORK, "careful", State::Wakes, None)], &ctx);
+        a.tab = Tab::Sleep;
+        let has = |a: &mut App, t: &str| { frame(a, &ctx, vec![]); frame(a, &ctx, vec![]).1.iter().any(|x| x.0.contains(t)) };
+        assert!(has(&mut a, "только с правами администратора"));
+        a.sleep.blockers = Some(vec![]);
+        a.sleep.idle = Some(0);
+        assert!(has(&mut a, "ни одна программа не мешает") && has(&mut a, "Сам компьютер не засыпает"));
+        assert!(click(&mut a, &ctx, "Запретить будить").is_none() && a.confirm.is_some() && has(&mut a, "careful"));
+        assert_eq!(set(click(&mut a, &ctx, "Изменить")), Some(State::NoWake));
+        // The advice needs wakes from the log, and says what will stop working.
+        a.tab = Tab::Advice;
+        assert!(!has(&mut a, "Не будить"));
+        a.sleep.names = [(source, vec!["Card".to_string()])].into();
+        a.sleep.wakes = vec![sleep::Wake { time: 1, slept: 8, why: "x".into(), device: Some("Card".into()) }; 2];
+        assert!(has(&mut a, "2 из 2") && has(&mut a, "careful"));
+        assert_eq!(set(click(&mut a, &ctx, "Не будить")), Some(State::NoWake));
+        a.tab = Tab::Sleep;
+        a.items[0].state = State::NoWake;
+        assert_eq!(set(click(&mut a, &ctx, "Разрешить будить")), Some(State::Wakes));
+        a.items[0].locked = Some("часть Windows".into());
+        assert!(!has(&mut a, "Разрешить будить"));
+        // Not a startup entry, so never "new" there.
+        assert!(!has(&mut a, "Новое в автозапуске"));
     }
 
     #[test]

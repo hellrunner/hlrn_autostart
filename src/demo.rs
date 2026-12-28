@@ -2,6 +2,7 @@
 use crate::boot::{Boot, Boots};
 use crate::change::Record;
 use crate::model::*;
+use crate::sleep::{self, Blocker, Sleep, Wake};
 use crate::slow::Hit;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -44,7 +45,36 @@ pub fn items() -> Vec<Item> {
                 locked: None,
             }
         })
+        .chain(sleepers())
         .collect()
+}
+
+fn net() -> Source {
+    Source::Wake { ids: vec!["net".into()] }
+}
+
+fn sleepers() -> Vec<Item> {
+    let input = "После запрета эта мышь или клавиатура не разбудит компьютер. Кнопка питания сработает всегда.";
+    let kb = Source::Wake { ids: vec!["kb".into()] };
+    let task = Source::WakeTask { path: "\\NightBackup".into() };
+    vec![
+        sleep::entry(net(), "Realtek PCIe GbE Family Controller".into(), sleep::NETWORK, "После запрета компьютер нельзя будет разбудить по сети.", State::Wakes, None),
+        sleep::entry(kb, "Клавиатура и мышь: Wireless Receiver".into(), "Мышь, клавиатура или их приёмник.", input, State::Wakes, None),
+        sleep::entry(task, "NightBackup".into(), "Задача Планировщика: будит компьютер, чтобы выполниться вовремя.", "После запрета задача выполнится, только если компьютер в это время не спит.", State::Wakes, None),
+    ]
+}
+
+pub fn sleep() -> Sleep {
+    let wake = |days: u64, slept, why: &str, device: Option<&str>| Wake { time: now() - days * 86400 - slept / 3, slept, why: why.into(), device: device.map(Into::into) };
+    let card = "Realtek PCIe GbE Family Controller";
+    let by_card = format!("устройство: {card}");
+    Sleep {
+        wakes: vec![wake(0, 27600, "кнопка питания", None), wake(1, 22, &by_card, Some(card)), wake(1, 840, &by_card, Some(card)), wake(2, 10860, "таймер: NightBackup", None), wake(3, 31, &by_card, Some(card)), wake(4, 30200, "Windows не записала причину", None)],
+        blockers: Some(vec![Blocker { who: "программа vlc.exe".into(), what: "не даёт погаснуть экрану", reason: "Идёт воспроизведение видео".into() }]),
+        idle: Some(1800),
+        names: [(net(), vec![card.to_string()])].into(),
+        ..Default::default()
+    }
 }
 
 pub fn records() -> Vec<Record> {

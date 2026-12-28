@@ -12,6 +12,10 @@ pub enum Source {
     Store { package: String, task: String },
     Task { path: String },
     Service { name: String },
+    /// A device allowed to wake the computer: all parts of it, by instance id.
+    Wake { ids: Vec<String> },
+    /// A scheduled task allowed to wake the computer.
+    WakeTask { path: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +27,9 @@ pub enum State {
     Later,
     /// Programs and tasks: off. Services: manual start.
     Off,
+    /// Devices and tasks: may wake the computer, or not.
+    Wakes,
+    NoWake,
 }
 
 impl State {
@@ -32,6 +39,8 @@ impl State {
             State::Delay(s) => format!("через {s} с"),
             State::Later => "отложенно, около 2 мин".into(),
             State::Off => "выключено".into(),
+            State::Wakes => "может будить".into(),
+            State::NoWake => "не будит".into(),
         }
     }
 }
@@ -61,6 +70,7 @@ pub enum Tab {
     Tasks,
     Services,
     Boot,
+    Sleep,
     History,
     Settings,
 }
@@ -70,6 +80,7 @@ impl Source {
         match self {
             Source::Task { .. } => Tab::Tasks,
             Source::Service { .. } => Tab::Services,
+            Source::Wake { .. } | Source::WakeTask { .. } => Tab::Sleep,
             _ => Tab::Programs,
         }
     }
@@ -85,6 +96,8 @@ impl Source {
             Source::Store { .. } => "приложение из Microsoft Store",
             Source::Task { .. } => "планировщик задач",
             Source::Service { .. } => "служба",
+            Source::Wake { .. } => "сон, устройство",
+            Source::WakeTask { .. } => "сон, задача",
         }
     }
 }

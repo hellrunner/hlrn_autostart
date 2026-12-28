@@ -96,6 +96,10 @@ impl History {
             .collect()
     }
 
+    pub fn touched(&self) -> Vec<Source> {
+        self.records.iter().map(|r| r.source.clone()).collect()
+    }
+
     pub fn touched_services(&self) -> HashSet<String> {
         self.records.iter().filter_map(|r| if let Source::Service { name } = &r.source { Some(name.clone()) } else { None }).collect()
     }
@@ -121,7 +125,7 @@ impl History {
 
     pub fn undo(&mut self, index: usize, items: &[Item]) -> Res<()> {
         let r = self.records.get(index).ok_or("Нет такой записи")?.clone();
-        let item = items.iter().find(|i| i.source == r.source).ok_or("Этой записи больше нет в автозапуске, отменять нечего")?;
+        let item = items.iter().find(|i| i.source == r.source).ok_or("Этой записи сейчас нет. Если это устройство, подключи его и попробуй снова.")?;
         apply(&r.source, &item.command, r.before).map_err(explain)?;
         self.records[index].undone = true;
         self.save()
@@ -163,6 +167,7 @@ fn apply(src: &Source, command: &str, to: State) -> Res<()> {
                 tasks.delete_our_task(&task)
             }
         }
+        (Source::Wake { .. } | Source::WakeTask { .. }, State::Wakes | State::NoWake) => crate::sleep::set(src, to == State::Wakes),
         _ => Err("Так эту запись изменить нельзя".into()),
     }
 }

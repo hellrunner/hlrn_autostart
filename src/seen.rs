@@ -20,6 +20,8 @@ fn key(s: &Source) -> String {
         Source::Store { package, .. } => ("store", package),
         Source::Task { path } => ("task", path),
         Source::Service { name } => ("service", name),
+        Source::WakeTask { path } => ("wake", path),
+        Source::Wake { ids } => return format!("wake:{}", ids.join("|")),
     };
     let mut out = format!("{kind}:");
     let mut depth = 0;
@@ -35,7 +37,8 @@ fn key(s: &Source) -> String {
 }
 
 fn counts(i: &Item) -> bool {
-    !i.system && !matches!(i.source, Source::RunOnce { .. })
+    // Things that wake the computer are not startup.
+    !i.system && !matches!(i.source, Source::RunOnce { .. } | Source::Wake { .. } | Source::WakeTask { .. })
 }
 
 impl Seen {
